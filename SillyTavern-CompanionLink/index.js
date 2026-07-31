@@ -389,6 +389,18 @@
     }
   }
 
+  function getActionLabel(action) {
+    const labels = {
+      'read': '👀浏览',
+      'like': '👍点赞',
+      'comment': '💬评论',
+      'coin': '🪙投币',
+      'share': '↗️分享',
+      'favorite': '⭐收藏'
+    };
+    return labels[action] || action;
+  }
+
   /**
    * 显示 toastr 通知
    */
@@ -1054,6 +1066,19 @@ ${detailObservation}
   // ============================================================
   // 状态 UI 更新
   // ============================================================
+
+  function getActionLabel(action) {
+    const map = {
+      read: '👁 阅读',
+      like: '❤️ 点赞',
+      collect: '⭐ 收藏',
+      share: '🔗 分享',
+      comment: '💬 评论',
+      coin: '🪙 投币',
+      proactive_speech: '🎤 伴侣开口',
+    };
+    return map[action] || `[${action}]`;
+  }
 
   function updateStatusUI(hasData, ctx) {
     const badge = document.getElementById('cl_ext_status');

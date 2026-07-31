@@ -7,6 +7,7 @@ FastAPI 服务：接收 Chrome 扩展信号 → 提取小红书数据 → 格式
 import logging
 import httpx # Added by user
 from contextlib import asynccontextmanager
+from datetime import datetime
 
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
@@ -14,6 +15,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from config import settings
 from models import (
     SignalPayload,
+    SpeechPayload,
     APIResponse,
     WebhookTarget,
     ActionType,
@@ -327,6 +329,45 @@ def _build_note_from_frontend(signal: SignalPayload):
     except Exception as e:
         logger.warning(f"⚠️ 前端数据解析失败({e})，将降级到后端提取")
         return None
+
+
+# ============================================================
+# 路由: 主动开口推送
+# ============================================================
+
+
+@app.post("/api/trigger_speech", response_model=APIResponse)
+async def trigger_proactive_speech(payload: SpeechPayload):
+    """
+    接收来自 CharLifeAgent 的主动开口推送
+    绕过网页抓取，直接构建前端需要被动拉取的 LATEST_CONTEXT。
+    """
+    global LATEST_CONTEXT
+    
+    logger.info(f"🎤 收到 Aegis 主动开口推送: [{payload.character}] {payload.text[:30]}...")
+    
+    LATEST_CONTEXT = {
+        "id": f"speech_{int(datetime.now().timestamp() * 1000)}_{_short_id()}",
+        "action": payload.action.value,
+        "should_trigger": True,
+        "timestamp": datetime.now().isoformat(),
+        "note": {
+            "title": "Aegis 神经漫游",
+            "author": payload.character,
+            "url": "https://aegis-isle.local/",
+            "platform": "aegis"
+        },
+        "formatted_text": payload.text,
+        "user_comment": None,
+        "buffer_entries": [],
+        "buffer_summary": "Aegis System Push",
+        "system_telemetry": None,
+    }
+    
+    return APIResponse(
+        success=True, 
+        message=f"Speech injected for {payload.character}"
+    )
 
 
 # ============================================================

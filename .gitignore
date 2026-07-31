@@ -24,3 +24,4 @@ Thumbs.db
 *.tmp
 __pycache__/
 *.py[cod]
+.codegraph/

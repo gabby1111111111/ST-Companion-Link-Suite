@@ -23,6 +23,7 @@ class ActionType(str, Enum):
     COLLECT = "collect"     # 收藏
     SHARE = "share"         # 分享
     COIN = "coin"           # 投币 (Bilibili)
+    PROACTIVE_SPEECH = "proactive_speech"  # 主动开口 (Aegis 推送)
 
 
 class SignalPayload(BaseModel):
@@ -44,6 +45,15 @@ class SignalPayload(BaseModel):
         default_factory=datetime.now,
         description="信号时间戳",
     )
+
+
+class SpeechPayload(BaseModel):
+    """Aegis 发送的主动开口信号"""
+    text: str = Field(..., description="要推送到聊天框的文字")
+    character: str = Field(default="System", description="发声角色")
+    action: ActionType = Field(default=ActionType.PROACTIVE_SPEECH, description="行为类型")
+    
+
 
 
 # ============================================================
