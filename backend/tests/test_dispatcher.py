@@ -126,10 +126,12 @@ class TestEventFiltering:
 
         # Mock HTTP
         fresh_dispatcher.client = AsyncMock()
+        fresh_dispatcher.webhook_client = AsyncMock()
         mock_resp = MagicMock()
         mock_resp.status_code = 200
         mock_resp.raise_for_status = MagicMock()
         fresh_dispatcher.client.post = AsyncMock(return_value=mock_resp)
+        fresh_dispatcher.webhook_client.post = AsyncMock(return_value=mock_resp)
 
         results = await fresh_dispatcher.dispatch(sample_context)
 
@@ -147,10 +149,12 @@ class TestEventFiltering:
         fresh_dispatcher.register_webhook(target)
 
         fresh_dispatcher.client = AsyncMock()
+        fresh_dispatcher.webhook_client = AsyncMock()
         mock_resp = MagicMock()
         mock_resp.status_code = 200
         mock_resp.raise_for_status = MagicMock()
         fresh_dispatcher.client.post = AsyncMock(return_value=mock_resp)
+        fresh_dispatcher.webhook_client.post = AsyncMock(return_value=mock_resp)
 
         results = await fresh_dispatcher.dispatch(sample_context)  # 行为是 LIKE
 
@@ -222,11 +226,11 @@ class TestDispatchPush:
         """外部 Webhook 推送成功"""
         target = WebhookTarget(url="http://aegis-isle.local/webhook", name="Aegis")
 
-        fresh_dispatcher.client = AsyncMock()
+        fresh_dispatcher.webhook_client = AsyncMock()
         mock_resp = MagicMock()
         mock_resp.status_code = 200
         mock_resp.raise_for_status = MagicMock()
-        fresh_dispatcher.client.post = AsyncMock(return_value=mock_resp)
+        fresh_dispatcher.webhook_client.post = AsyncMock(return_value=mock_resp)
 
         result = await fresh_dispatcher._push_to_webhook(target, sample_context)
 
@@ -237,8 +241,8 @@ class TestDispatchPush:
         """外部 Webhook 推送失败 → 返回错误但不崩溃"""
         target = WebhookTarget(url="http://dead.host/webhook")
 
-        fresh_dispatcher.client = AsyncMock()
-        fresh_dispatcher.client.post = AsyncMock(
+        fresh_dispatcher.webhook_client = AsyncMock()
+        fresh_dispatcher.webhook_client.post = AsyncMock(
             side_effect=httpx.ConnectError("timeout")
         )
 
@@ -252,15 +256,15 @@ class TestDispatchPush:
         """验证 Webhook 推送的 payload 结构"""
         target = WebhookTarget(url="http://example.com/webhook")
 
-        fresh_dispatcher.client = AsyncMock()
+        fresh_dispatcher.webhook_client = AsyncMock()
         mock_resp = MagicMock()
         mock_resp.status_code = 200
         mock_resp.raise_for_status = MagicMock()
-        fresh_dispatcher.client.post = AsyncMock(return_value=mock_resp)
+        fresh_dispatcher.webhook_client.post = AsyncMock(return_value=mock_resp)
 
         await fresh_dispatcher._push_to_webhook(target, sample_context)
 
-        call_kwargs = fresh_dispatcher.client.post.call_args
+        call_kwargs = fresh_dispatcher.webhook_client.post.call_args
         payload = call_kwargs.kwargs.get("json", {})
         assert payload["source"] == "companion-link"
         assert payload["action"] == "like"

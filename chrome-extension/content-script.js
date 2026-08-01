@@ -20,6 +20,19 @@
     backendUrl: "http://localhost:8765",
   };
 
+  const audit = globalThis.__companionLinkAudit = {
+    run_id: Date.now(),
+    platform: PLATFORM,
+    content_script_loaded: { status: "success", error: null },
+    config_loaded: { status: "pending", error: null },
+    observer_started: { status: "pending", error: null },
+    enabled: true,
+    current_note_id: null,
+    like_detected: { status: "pending", note_id: null, source: null },
+    last_signal: { action: null, status: null, error: null },
+    last_error: null,
+  };
+
   // ============================================================
   // Platform Adapter Interface
   // ============================================================
@@ -44,26 +57,18 @@
         /xiaohongshu\.com\/discovery\/item\/([a-f0-9]+)/,
       ];
       this.LIKE_SELECTORS = {
-        wrappers: [".like-wrapper", '[data-type="like"]', ".like-container", ".engage-bar .like"],
+        wrappers: [
+          ".like-wrapper",
+          '[data-type="like"]',
+          ".like-container",
+          ".engage-bar .like",
+          ".like-icon",
+          ".like-lottie",
+          "svg.reds-icon.like-icon",
+          "span.like-lottie",
+        ],
         activeClasses: ["active", "liked", "is-liked", "like-active", "is-active"],
       };
-    }
-
-    getClickSelectors() {
-        return {
-            like: this.LIKE_SELECTORS.wrappers,
-            collect: ['.collect-wrapper', '[data-type="collect"]'],
-            share: [],
-            commentSubmit: ['.comment-submit'] 
-        };
-    }
-
-    isLikeActivated(element) {
-        if (!element) return false;
-        // Check local class list
-        if (this.LIKE_SELECTORS.activeClasses.some(c => element.classList.contains(c))) return true;
-        // Check child svg or inner element
-        return !!element.querySelector('.liked, .active, [class*="active"]');
     }
 
     parseCurrentId() {
@@ -153,15 +158,37 @@
     }
 
     isLikeActivated(element) {
-      const wrapper = this.LIKE_SELECTORS.wrappers.reduce((found, sel) => found || element.closest(sel), null);
+      if (!element) return false;
+
+      const wrapper = this.LIKE_SELECTORS.wrappers.reduce(
+        (found, sel) => found || element.closest(sel),
+        null
+      );
       if (!wrapper) return false;
-      
-      if (this.LIKE_SELECTORS.activeClasses.some(c => wrapper.classList.contains(c))) return true;
-      
-      const svg = wrapper.querySelector("svg");
-      if (svg) {
-        const color = (svg.getAttribute("fill") || svg.style.color || "").toLowerCase();
-        if (color.includes("red") || color.match(/#f[0-9a-f]{2}/)) return true;
+
+      // The animation span and the icon can be siblings in the same clickable container.
+      const scopes = [wrapper];
+      if (wrapper.matches?.(".like-icon, .like-lottie") && wrapper.parentElement) {
+        scopes.push(wrapper.parentElement);
+      }
+
+      for (const scope of scopes) {
+        // XHS latest UI stores the state on <use xlink:href="#liked">.
+        const use = scope.matches?.("use")
+          ? scope
+          : scope.querySelector?.("use");
+        const symbolHref = use?.getAttribute("xlink:href") || use?.getAttribute("href") || "";
+        if (symbolHref === "#liked" || symbolHref.endsWith("#liked")) return true;
+
+        if (this.LIKE_SELECTORS.activeClasses.some(c => scope.classList?.contains(c))) return true;
+
+        if (scope.querySelector?.(".liked, .active, [class*='active']")) return true;
+
+        const svg = scope.matches?.("svg") ? scope : scope.querySelector?.("svg");
+        if (svg) {
+          const color = (svg.getAttribute("fill") || svg.style.color || "").toLowerCase();
+          if (color.includes("red") || color.match(/#f[0-9a-f]{2}/)) return true;
+        }
       }
       return false;
     }
@@ -170,8 +197,13 @@
       return {
         like: this.LIKE_SELECTORS.wrappers,
         collect: ['.collect-wrapper', '[data-type="collect"]'],
-        share: ['.share-wrapper', '[data-type="share"]'],
-        commentSubmit: ['.submit-btn', 'button.submit']
+        share: ['.share-wrapper', '.share-icon-container', '[data-type="share"]'],
+        commentSubmit: [
+          'button.btn.submit',
+          'button.submit',
+          '.engage-bar.active button.submit',
+          '.submit-btn',
+        ]
       };
     }
   }
@@ -357,6 +389,7 @@
   const _sentSignals = new Map();
   const _likedNotes = new Set();
   let _currentNoteId = null;
+  let _observerStarted = false;
   let config = { ...DEFAULT_CONFIG };
 
   const log = {
@@ -365,9 +398,48 @@
     debug: (...args) => console.debug(`%c${LOG_PREFIX}[${PLATFORM}]`, "color:#888", ...args),
   };
 
+  function applyStoredConfig(stored = {}) {
+    config = {
+      enabled: stored.cl_enabled !== false,
+      debounceMs: Number(stored.cl_debounceMs) || DEFAULT_CONFIG.debounceMs,
+      readThresholdSec: Number(stored.cl_readThresholdSec) || DEFAULT_CONFIG.readThresholdSec,
+      backendUrl: stored.cl_backendUrl || DEFAULT_CONFIG.backendUrl,
+    };
+    audit.enabled = config.enabled;
+  }
+
+  function loadConfig() {
+    return new Promise((resolve) => {
+      chrome.storage.local.get(
+        ["cl_enabled", "cl_backendUrl", "cl_debounceMs", "cl_readThresholdSec"],
+        (stored) => {
+          if (chrome.runtime.lastError) {
+            const error = chrome.runtime.lastError.message;
+            audit.config_loaded = { status: "fail", error };
+            audit.last_error = error;
+            log.warn("配置读取失败，使用默认值", error);
+          } else {
+            applyStoredConfig(stored);
+            audit.config_loaded = { status: "success", error: null };
+          }
+          resolve();
+        }
+      );
+    });
+  }
+
   function sendSignal(action, extra = {}) {
+    if (!config.enabled) {
+      audit.last_signal = { action, status: "skipped_disabled", error: null };
+      return;
+    }
+
     const noteId = adapter.parseCurrentId();
-    if (!noteId) return;
+    audit.current_note_id = noteId;
+    if (!noteId) {
+      audit.last_signal = { action, status: "skipped_no_note_id", error: null };
+      return;
+    }
 
     const key = `${action}:${noteId}`;
     const now = Date.now();
@@ -381,11 +453,13 @@
     if (!data.title) {
         // 数据提取失败，可能页面未加载完，延迟重试
         log.warn("数据提取为空，跳过");
+        audit.last_signal = { action, status: "skipped_no_title", error: null };
         return;
     }
     
     log.info(`📡 发送信号: ${action}`, data);
 
+    audit.last_signal = { action, status: "sending", error: null };
     chrome.runtime.sendMessage({
       type: "COMPANION_LINK_SIGNAL",
       payload: {
@@ -396,22 +470,40 @@
         note_data: data,
         ...extra
       }
+    }, (response) => {
+      const runtimeError = chrome.runtime.lastError?.message;
+      const error = runtimeError || response?.error || null;
+      const status = !error && response?.success ? "success" : "fail";
+      audit.last_signal = { action, status, error };
+      audit.last_error = error;
     });
   }
 
   function initObserver() {
+    if (_observerStarted || !config.enabled) return;
+    if (!document.body) {
+      throw new Error("document.body is not ready");
+    }
+
+    _observerStarted = true;
     log.info("已启动");
     
     // 1. MutationObserver 监听点赞状态变化 (通用逻辑)
     const observer = new MutationObserver((mutations) => {
       for (const m of mutations) {
-        if (m.type === 'attributes' && m.attributeName === 'class') {
+        if (m.type === 'attributes') {
            const target = m.target;
            // Like
            if (adapter.isLikeActivated(target)) {
              const id = adapter.parseCurrentId();
              if (id && !_likedNotes.has(id)) {
                _likedNotes.add(id);
+               audit.like_detected = {
+                 status: "success",
+                 note_id: id,
+                 source: m.attributeName,
+               };
+               log.info("like detected", { note_id: id, source: m.attributeName });
                sendSignal("like");
              }
            }
@@ -419,15 +511,21 @@
       }
     });
 
-    observer.observe(document.body, { attributes: true, subtree: true, attributeFilter: ['class'] });
+    observer.observe(document.body, {
+      attributes: true,
+      subtree: true,
+      attributeFilter: ["class", "xlink:href", "href"],
+    });
 
     // 2. 点击代理
     document.addEventListener("click", (e) => {
         const sel = adapter.getClickSelectors();
         const target = e.target;
+        const matches = (selectors) =>
+          Array.isArray(selectors) && selectors.some((selector) => target?.closest?.(selector));
 
         // B站投币特殊处理
-        if (PLATFORM === "BILIBILI" && sel.coin && sel.coin.some(s => target.closest(s))) {
+        if (PLATFORM === "BILIBILI" && matches(sel.coin)) {
             setTimeout(() => {
                 // 检查是否投币成功 (active state)
                 const coinBtn = sel.coin.map(s => document.querySelector(s)).find(Boolean);
@@ -438,27 +536,45 @@
         }
 
         // Like
-        if (sel.like.some(s => target.closest(s))) {
+        if (matches(sel.like)) {
             setTimeout(() => {
-                const el = sel.like.map(s => document.querySelector(s)).find(Boolean);
+                const el = sel.like.map(s => target?.closest?.(s)).find(Boolean)
+                  || sel.like.map(s => document.querySelector(s)).find(Boolean);
                 if (el && adapter.isLikeActivated(el)) sendSignal("like");
             }, 500);
         }
-        
-        // Comment
-        if (sel.commentSubmit.some(s => target.closest(s))) {
-            // 简单取值 (B站: .reply-box-textarea, 小红书: .comment-input)
-            const text = document.querySelector('textarea.reply-box-textarea, .comment-input textarea')?.value;
-            if(text) sendSignal("comment", { comment_text: text });
+
+        // Collect is delegated from document so dynamically rendered controls and
+        // stopPropagation on descendants do not suppress the signal.
+        if (matches(sel.collect)) {
+            sendSignal("collect");
+        }
+
+        // Opening the share panel is the intentional, loose share signal.
+        if (matches(sel.share)) {
+            sendSignal("share");
+        }
+
+        // Comment is emitted only after the real submit button is clicked, not when
+        // the chat icon merely opens the editor.
+        if (matches(sel.commentSubmit)) {
+            const submitScope = target?.closest?.(".engage-bar.active, .bottom, .comment-input");
+            const input = submitScope?.querySelector?.("textarea, [contenteditable='true']")
+              || document.querySelector(
+                'textarea.reply-box-textarea, .comment-input textarea, .engage-bar.active textarea, .bottom textarea, [contenteditable="true"]'
+              );
+            const text = input?.value || input?.textContent || "";
+            if (text.trim()) sendSignal("comment", { comment_text: text.trim() });
         }
 
     }, true);
     
     // 3. 初始 Read
     const id = adapter.parseCurrentId();
+    audit.current_note_id = id;
     if (id) {
         _currentNoteId = id;
-        setTimeout(() => sendSignal("read"), 2500);
+        setTimeout(() => sendSignal("read"), config.readThresholdSec * 1000);
     }
     
     // 4. URL 变化监听
@@ -469,16 +585,61 @@
             const newId = adapter.parseCurrentId();
             if (newId && newId !== _currentNoteId) {
                 _currentNoteId = newId;
-                setTimeout(() => sendSignal("read"), 2500);
+                audit.current_note_id = newId;
+                setTimeout(() => sendSignal("read"), config.readThresholdSec * 1000);
             }
         }
     }, 1000); // 轮询比 pushState 钩子更稳（B站有时候不触发standard events）
+
+    audit.observer_started = { status: "success", error: null };
   }
 
-  try {
-    initObserver();
-  } catch (e) {
-    console.error(LOG_PREFIX, "Fatal Error in initObserver:", e);
+  function startWhenReady() {
+    if (_observerStarted || !config.enabled) return;
+
+    if (!document.body) {
+      document.addEventListener("DOMContentLoaded", startWhenReady, { once: true });
+      return;
+    }
+
+    try {
+      initObserver();
+    } catch (e) {
+      const error = e instanceof Error ? e.message : String(e);
+      audit.observer_started = { status: "fail", error };
+      audit.last_error = error;
+      console.error(LOG_PREFIX, "Fatal Error in initObserver:", e);
+    }
   }
+
+  chrome.storage.onChanged.addListener((changes, areaName) => {
+    if (areaName !== "local") return;
+
+    const stored = {};
+    for (const [key, change] of Object.entries(changes)) {
+      stored[key] = change.newValue;
+    }
+
+    const wasEnabled = config.enabled;
+    applyStoredConfig({
+      cl_enabled: Object.hasOwn(stored, "cl_enabled") ? stored.cl_enabled : config.enabled,
+      cl_backendUrl: Object.hasOwn(stored, "cl_backendUrl") ? stored.cl_backendUrl : config.backendUrl,
+      cl_debounceMs: Object.hasOwn(stored, "cl_debounceMs") ? stored.cl_debounceMs : config.debounceMs,
+      cl_readThresholdSec: Object.hasOwn(stored, "cl_readThresholdSec")
+        ? stored.cl_readThresholdSec
+        : config.readThresholdSec,
+    });
+
+    if (!wasEnabled && config.enabled) startWhenReady();
+  });
+
+  loadConfig().then(() => {
+    if (config.enabled) {
+      startWhenReady();
+    } else {
+      audit.observer_started = { status: "skipped_disabled", error: null };
+      log.info("监听已禁用");
+    }
+  });
 
 })();

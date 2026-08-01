@@ -21,7 +21,10 @@ class Dispatcher:
     """多目标 Webhook 分发器"""
 
     def __init__(self):
-        self.client = httpx.AsyncClient(timeout=10)
+        # SillyTavern uses a local self-signed certificate. Keep this exception
+        # isolated from externally configured Webhook destinations.
+        self.client = httpx.AsyncClient(timeout=10, verify=False)
+        self.webhook_client = httpx.AsyncClient(timeout=10)
         # 内存中的动态 Webhook 列表
         self._webhook_targets: list[WebhookTarget] = []
 
@@ -34,6 +37,7 @@ class Dispatcher:
     async def close(self):
         """关闭 HTTP 客户端"""
         await self.client.aclose()
+        await self.webhook_client.aclose()
 
     # ============================================================
     # Webhook 注册管理
@@ -303,7 +307,7 @@ class Dispatcher:
         }
 
         try:
-            response = await self.client.post(
+            response = await self.webhook_client.post(
                 target.url,
                 json=payload,
                 headers={"Content-Type": "application/json"},
